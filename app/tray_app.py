@@ -44,6 +44,10 @@ class TrayApp(QObject):
         search_action.triggered.connect(self.show_search)
         menu.addAction(search_action)
 
+        archive_action = QAction("View Archive...", self)
+        archive_action.triggered.connect(self.show_archive)
+        menu.addAction(archive_action)
+
         menu.addSeparator()
 
         quit_action = QAction("Quit", self)
@@ -55,7 +59,7 @@ class TrayApp(QObject):
         self.tray.show()
 
     def create_icon(self):
-        # Create a simple note icon
+        # It's a note icon with 3 lines you can barely see unless you're on a monster DPI
         pixmap = QPixmap(64, 64)
         pixmap.fill(QColor(0, 0, 0, 0))
 
@@ -95,11 +99,13 @@ class TrayApp(QObject):
                          cascade_offset=cascade_offset)
         note.closed.connect(self.on_note_closed)
         note.deleted.connect(self.on_note_deleted)
+        note.archived.connect(self.on_note_archived)
         note.show()
         self.notes[note_id] = note
 
     def create_new_note(self):
         # Stagger new notes slightly
+        # If using Wayland, this won't work, but it'll still stagger
         offset = len(self.notes) * 30
         pos_x = 100 + (offset % 300)
         pos_y = 100 + (offset % 200)
@@ -152,6 +158,24 @@ class TrayApp(QObject):
         if note_id in self.notes:
             self.notes[note_id].deleteLater()
             del self.notes[note_id]
+
+    def on_note_archived(self, note_id):
+        if note_id in self.notes:
+            self.notes[note_id].deleteLater()
+            del self.notes[note_id]
+
+    def show_archive(self):
+        from .archive_dialog import ArchiveDialog
+        self._archive_dialog = ArchiveDialog(self.db)
+        self._archive_dialog.note_restored.connect(self._on_note_restored)
+        self._archive_dialog.destroyed.connect(lambda: setattr(self, '_archive_dialog', None))
+        self._archive_dialog.show()
+
+    def _on_note_restored(self, note_id):
+        note_data = self.db.get_note(note_id)
+        if note_data:
+            self.db.update_note_visibility(note_id, True)
+            self.open_note(note_data)
 
     def quit_app(self):
         # Save all notes before quitting

@@ -108,6 +108,9 @@ class DatabaseManager:
         if 'is_pinned' not in columns:
             cursor.execute('ALTER TABLE notes ADD COLUMN is_pinned INTEGER DEFAULT 1')
 
+        if 'is_archived' not in columns:
+            cursor.execute('ALTER TABLE notes ADD COLUMN is_archived INTEGER DEFAULT 0')
+
         conn.commit()
         conn.close()
 
@@ -255,11 +258,45 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
 
-        cursor.execute('SELECT * FROM notes ORDER BY modified_at DESC')
+        cursor.execute('SELECT * FROM notes WHERE is_archived=0 ORDER BY modified_at DESC')
         notes = [dict(row) for row in cursor.fetchall()]
 
         conn.close()
         return notes
+
+    def get_archived_notes(self):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute('SELECT * FROM notes WHERE is_archived=1 ORDER BY modified_at DESC')
+        notes = [dict(row) for row in cursor.fetchall()]
+
+        conn.close()
+        return notes
+
+    def archive_note(self, note_id):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute(
+            'UPDATE notes SET is_archived=1, is_visible=0 WHERE id=?',
+            (note_id,)
+        )
+
+        conn.commit()
+        conn.close()
+
+    def unarchive_note(self, note_id):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute(
+            'UPDATE notes SET is_archived=0, is_visible=1 WHERE id=?',
+            (note_id,)
+        )
+
+        conn.commit()
+        conn.close()
 
     def get_visible_notes(self):
         conn = self.get_connection()
@@ -285,21 +322,38 @@ class DatabaseManager:
         conn.close()
         return notes
 
-    def full_text_search(self, query):
+    def search_archived_notes(self, query):
         conn = self.get_connection()
         cursor = conn.cursor()
 
-        cursor.execute('''
+        cursor.execute(
+            'SELECT * FROM notes WHERE is_archived=1 AND title LIKE ? '
+            'ORDER BY modified_at DESC',
+            (f'%{query}%',)
+        )
+        notes = [dict(row) for row in cursor.fetchall()]
+
+        conn.close()
+        return notes
+
+    def full_text_search(self, query, include_archived=False):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        archive_filter = "" if include_archived else "AND notes.is_archived=0"
+
+        cursor.execute(f'''
             SELECT
                 notes.id,
                 notes.title,
                 notes.modified_at,
+                notes.is_archived,
                 snippet(search_index, 1, '<b>', '</b>', '...', 32) as title_snippet,
                 snippet(search_index, 2, '<b>', '</b>', '...', 64) as content_snippet,
                 bm25(search_index) as rank
             FROM search_index
             JOIN notes ON search_index.note_id = notes.id
-            WHERE search_index MATCH ?
+            WHERE search_index MATCH ? {archive_filter}
             ORDER BY rank
         ''', (query,))
 

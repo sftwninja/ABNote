@@ -1,13 +1,14 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit,
     QLineEdit, QPushButton, QSizeGrip, QMenu, QFileDialog, QLabel, QApplication, QFrame,
-    QDialog, QScrollArea, QFontComboBox, QSpinBox, QDialogButtonBox, QFormLayout
+    QDialog, QScrollArea, QFontComboBox, QSpinBox, QDialogButtonBox, QFormLayout, QMessageBox
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QRect, QPoint, QSettings
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextImageFormat, QPalette, QPixmap, QTransform, QBrush, QTextCursor, QPainter, QIcon
+from PySide6.QtCore import Qt, Signal, QTimer, QRect, QSettings
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextImageFormat, QPixmap, QBrush, QTextCursor, QPainter, QIcon
 from PIL import Image
 import os
 
+# TODO: Let user customize these somehow
 COLORS = {
     'Yellow': '#FFFFA5',
     'Pink': '#FFCCE5',
@@ -83,7 +84,7 @@ class SettingsDialog(QDialog):
 
 
 class TitleBar(QFrame):
-    """Custom title bar that handles dragging while allowing button clicks."""
+    """Custom title bar that handles dragging and editing on the title text."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -107,7 +108,7 @@ class TitleBar(QFrame):
 
 
 class ResizeGrip(QSizeGrip):
-    """Custom size grip with visible diagonal lines."""
+    """A custom resize grip that blends better with note styles."""
 
     def paintEvent(self, event):
         from PySide6.QtGui import QPainter, QPen
@@ -171,7 +172,7 @@ class ImagePreviewDialog(QDialog):
         self._update_image()
 
         # Instructions
-        hint = QLabel("Scroll to zoom • Drag to pan • Escape to close")
+        hint = QLabel("Scroll to zoom \u2022 Drag to pan \u2022 Escape to close")
         hint.setAlignment(Qt.AlignCenter)
         hint.setStyleSheet("background: rgba(0,0,0,0.7); color: white; padding: 4px;")
         layout.addWidget(hint)
@@ -256,8 +257,8 @@ class ImagePreviewDialog(QDialog):
             super().keyPressEvent(event)
 
 
-class ImageTextEdit(QTextEdit):
-    """QTextEdit that opens images on double-click and supports Ctrl+scroll for font size."""
+class MultiMediaTextEdit(QTextEdit):
+    """Text area with various multimedia features"""
 
     image_double_clicked = Signal(str)
 
@@ -302,6 +303,7 @@ class ImageTextEdit(QTextEdit):
 class StickyNote(QWidget):
     closed = Signal(int)
     deleted = Signal(int)
+    archived = Signal(int)
 
     def __init__(self, db, ocr_worker, note_id=None, note_data=None, cascade_offset=0):
         super().__init__()
@@ -384,7 +386,7 @@ class StickyNote(QWidget):
         title_layout.setContentsMargins(4, 2, 4, 2)
         title_layout.setSpacing(4)
 
-        # Pin indicator (visible when pinned, transparent when not)
+        # Pin indicator (visible/darker when pinned, transparent when not)
         self.pin_indicator = QLabel("P")
         self.pin_indicator.setFixedSize(20, 20)
         self.pin_indicator.setAlignment(Qt.AlignCenter)
@@ -428,7 +430,7 @@ class StickyNote(QWidget):
         layout.addWidget(self.title_bar)
 
         # Content area
-        self.text_edit = ImageTextEdit()
+        self.text_edit = MultiMediaTextEdit()
         self.text_edit.setObjectName("contentEdit")
         self.text_edit.setAcceptRichText(True)
         self._apply_default_font()
@@ -561,7 +563,7 @@ class StickyNote(QWidget):
 
         # Adjust for title bar position
         click_pos = event.position()
-        if click_pos.y() < 30:  # In title bar
+        if click_pos.y() < 30:  # In title bar, do title edit
             self.start_title_edit()
             event.accept()
         else:
@@ -689,12 +691,15 @@ class StickyNote(QWidget):
 
         menu.addSeparator()
 
-        pin_action = menu.addAction("Pin to Top")
+        pin_action = menu.addAction("Pin to Top (Ctrl+P)")
         pin_action.setCheckable(True)
         pin_action.setChecked(self.is_pinned)
         pin_action.triggered.connect(self.toggle_pinned)
 
         menu.addSeparator()
+
+        archive_action = menu.addAction("Archive Note")
+        archive_action.triggered.connect(self.archive_note)
 
         delete_action = menu.addAction("Delete Note")
         delete_action.triggered.connect(self.delete_note)
@@ -748,6 +753,7 @@ class StickyNote(QWidget):
         self.text_edit.mergeCurrentCharFormat(fmt)
 
     def clear_formatting(self):
+        """Clear formatting for new text. A little jank."""
         cursor = self.text_edit.textCursor()
         if cursor.hasSelection():
             # Get selected HTML to preserve images
@@ -877,7 +883,7 @@ class StickyNote(QWidget):
         if self.title_label.text() != "New Note":
             return True
 
-        # Check if there's any actual content (plain text, not just HTML wrapper)
+        # Check if there's any actual content (plain text)
         plain_text = self.text_edit.toPlainText().strip()
         if plain_text:
             return True
@@ -896,11 +902,33 @@ class StickyNote(QWidget):
         self.hide()
         self.closed.emit(self.note_id)
 
+    def archive_note(self):
+        if self.note_id:
+            self.db.archive_note(self.note_id)
+            self.archived.emit(self.note_id)
+        self.close()
+
     def delete_note(self):
         if self.note_id:
-            self.db.delete_note(self.note_id)
-            self.deleted.emit(self.note_id)
-        self.close()
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Delete Note")
+            msg.setText("Are you sure you want to permanently delete this note?")
+
+            delete_btn = msg.addButton("Delete Permanently", QMessageBox.DestructiveRole)
+            archive_btn = msg.addButton("Archive Instead", QMessageBox.AcceptRole)
+            msg.addButton("Cancel", QMessageBox.RejectRole)
+
+            msg.exec()
+
+            if msg.clickedButton() == delete_btn:
+                self.db.delete_note(self.note_id)
+                self.deleted.emit(self.note_id)
+                self.close()
+            elif msg.clickedButton() == archive_btn:
+                self.archive_note()
+            # Cancel does nothing
+        else:
+            self.close()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

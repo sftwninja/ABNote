@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QLineEdit, QListWidget,
-    QListWidgetItem, QPushButton, QLabel, QHBoxLayout
+    QListWidgetItem, QPushButton, QLabel, QHBoxLayout, QCheckBox
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
@@ -15,7 +15,7 @@ class SearchDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.selected_note_id = None
-        self.setAttribute(Qt.WA_DeleteOnClose)  # Clean up when closed
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.init_ui()
 
     def init_ui(self):
@@ -33,6 +33,10 @@ class SearchDialog(QDialog):
         )
         self.search_input.textChanged.connect(self.perform_search)
         search_layout.addWidget(self.search_input)
+
+        self.include_archived = QCheckBox("Include archived")
+        self.include_archived.stateChanged.connect(lambda: self.perform_search(self.search_input.text()))
+        search_layout.addWidget(self.include_archived)
 
         layout.addLayout(search_layout)
 
@@ -66,7 +70,8 @@ class SearchDialog(QDialog):
             self.info_label.setText("Enter at least 2 characters to search")
             return
 
-        results = self.db.full_text_search(query)
+        include_archived = self.include_archived.isChecked()
+        results = self.db.full_text_search(query, include_archived=include_archived)
 
         if not results:
             self.info_label.setText("No results found")
@@ -79,6 +84,8 @@ class SearchDialog(QDialog):
             item.setData(Qt.UserRole, result['id'])
 
             title = result['title']
+            if result.get('is_archived'):
+                title = f"[Archived] {title}"
 
             if result.get('content_snippet'):
                 snippet = result['content_snippet']
