@@ -44,17 +44,7 @@ jobs:
           pip install pyinstaller
 
       - name: Build executable with PyInstaller
-        run: |
-          pyinstaller \
-            --name=abnote \
-            --onefile \
-            --windowed \
-            --add-data="data:data" \
-            --hidden-import=PySide6.QtSvg \
-            --hidden-import=PySide6.QtPrintSupport \
-            --collect-all=pdfplumber \
-            --collect-all=pdfminer \
-            src/abnote/__main__.py
+        run: pyinstaller pkg/pyinstaller/abnote.spec
 
       - name: Rename executable
         run: |

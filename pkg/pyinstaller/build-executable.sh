@@ -12,19 +12,8 @@ echo "=== Building ABNote executable with PyInstaller ==="
 # Install PyInstaller if not present
 pip show pyinstaller > /dev/null 2>&1 || pip install pyinstaller
 
-# Build
-pyinstaller \
-    --name=abnote \
-    --onefile \
-    --windowed \
-    --icon=data/icons/abnote.svg \
-    --add-data="data:data" \
-    --hidden-import=PySide6.QtSvg \
-    --hidden-import=PySide6.QtPrintSupport \
-    --collect-all=pdfplumber \
-    --collect-all=pdfminer \
-    --clean \
-    src/abnote/__main__.py
+# Build using spec file
+pyinstaller --clean "$SCRIPT_DIR/abnote.spec"
 
 echo ""
 echo "=== Build complete ==="
