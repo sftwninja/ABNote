@@ -20,6 +20,7 @@ WIP
 ### AppImage
 
 Download the latest AppImage from the [releases page](https://github.com/sftwninja/ABNote/releases).
+WIP
 
 ```bash
 chmod +x ABNote-*.AppImage
@@ -68,7 +69,7 @@ The application runs in the system tray. Right-click the tray icon to:
 
 ## Data Storage
 
-- **Notes & Attachments**: `~/.local/share/notes-app/`
+- **Notes & Attachments**: `~/.local/share/abnote/`
 - **Logs**: `~/.abnote/logs/abnote.log`
 - **Settings**: Managed by Qt (`~/.config/ABNote/`)
 
