@@ -80,6 +80,7 @@ class ArchiveDialog(QDialog):
     """Dialog for browsing and managing archived notes."""
 
     note_restored = Signal(int)
+    note_opened = Signal(int)  # View note without unarchiving
 
     def __init__(self, db, parent=None):
         super().__init__(parent)
@@ -90,7 +91,7 @@ class ArchiveDialog(QDialog):
         self.load_archived_notes()
 
     def init_ui(self):
-        self.setWindowTitle("Archived Notes")
+        self.setWindowTitle("ABNote Archive")
         self.setMinimumSize(800, 500)
         self.resize(900, 600)
 
@@ -113,10 +114,16 @@ class ArchiveDialog(QDialog):
         # Notes list
         self.notes_list = QListWidget()
         self.notes_list.itemSelectionChanged.connect(self.on_note_selected)
+        self.notes_list.itemDoubleClicked.connect(self.view_note)
         left_layout.addWidget(self.notes_list)
 
         # Action buttons
         button_layout = QHBoxLayout()
+
+        self.view_btn = QPushButton("View")
+        self.view_btn.clicked.connect(self.view_note)
+        self.view_btn.setEnabled(False)
+        button_layout.addWidget(self.view_btn)
 
         self.restore_btn = QPushButton("Restore")
         self.restore_btn.clicked.connect(self.restore_note)
@@ -160,6 +167,7 @@ class ArchiveDialog(QDialog):
             item.setFlags(Qt.NoItemFlags)
             item.setForeground(QColor("#888888"))
             self.notes_list.addItem(item)
+            self.view_btn.setEnabled(False)
             self.restore_btn.setEnabled(False)
             self.delete_btn.setEnabled(False)
             self.preview.clear_preview()
@@ -204,12 +212,23 @@ class ArchiveDialog(QDialog):
             note_id = current.data(Qt.UserRole)
             note_data = self.db.get_note(note_id)
             self.preview.set_note(note_data)
+            self.view_btn.setEnabled(True)
             self.restore_btn.setEnabled(True)
             self.delete_btn.setEnabled(True)
         else:
             self.preview.clear_preview()
+            self.view_btn.setEnabled(False)
             self.restore_btn.setEnabled(False)
             self.delete_btn.setEnabled(False)
+
+    def view_note(self):
+        """Open the archived note as a read-only sticky note without unarchiving."""
+        current = self.notes_list.currentItem()
+        if not current or not current.data(Qt.UserRole):
+            return
+
+        note_id = current.data(Qt.UserRole)
+        self.note_opened.emit(note_id)
 
     def restore_note(self):
         current = self.notes_list.currentItem()

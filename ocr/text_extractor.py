@@ -1,6 +1,9 @@
 import pytesseract
 from PIL import Image
 import pdfplumber
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 class TextExtractor:
@@ -11,7 +14,7 @@ class TextExtractor:
             text = pytesseract.image_to_string(image)
             return text.strip()
         except Exception as e:
-            print(f"Error extracting text from image {image_path}: {e}")
+            logger.error(f"Error extracting text from image {image_path}: {e}")
             return ""
 
     @staticmethod
@@ -26,7 +29,7 @@ class TextExtractor:
 
             return "\n".join(text_parts).strip()
         except Exception as e:
-            print(f"Error extracting text from PDF {pdf_path}: {e}")
+            logger.error(f"Error extracting text from PDF {pdf_path}: {e}")
             return ""
 
     @staticmethod

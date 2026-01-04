@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=ABNote
+GenericName=Sticky Notes
+Comment=Sticky notes with rich text editing and OCR-powered search
+Exec=abnote
+Icon=abnote
+Terminal=false
+Type=Application
+Categories=Utility;Office;Qt;
+Keywords=notes;sticky;memo;ocr;search;
+StartupNotify=false
+StartupWMClass=abnote

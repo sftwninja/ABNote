@@ -5,6 +5,9 @@ from .sticky_note import StickyNote
 from .search_dialog import SearchDialog
 from database.db_manager import DatabaseManager
 from ocr.ocr_worker import OCRWorker
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 class TrayApp(QObject):
@@ -14,13 +17,18 @@ class TrayApp(QObject):
         self.ocr_worker = OCRWorker(self.db)
         self.notes = {}  # note_id -> StickyNote widget
 
+        # Clean up orphaned attachments on startup
+        cleaned = self.db.cleanup_orphaned_attachments()
+        if cleaned > 0:
+            logger.info(f"Cleaned up {cleaned} orphaned attachment(s)")
+
         self.init_tray()
         self.load_visible_notes()
         self.ocr_worker.start()
 
     def init_tray(self):
         self.tray = QSystemTrayIcon(self.create_icon(), parent=self)
-        self.tray.setToolTip("Notes")
+        self.tray.setToolTip("ABNote")
 
         menu = QMenu()
 
@@ -100,6 +108,7 @@ class TrayApp(QObject):
         note.closed.connect(self.on_note_closed)
         note.deleted.connect(self.on_note_deleted)
         note.archived.connect(self.on_note_archived)
+        note.unarchived.connect(self.on_note_unarchived)
         note.show()
         self.notes[note_id] = note
 
@@ -164,17 +173,34 @@ class TrayApp(QObject):
             self.notes[note_id].deleteLater()
             del self.notes[note_id]
 
+    def on_note_unarchived(self, note_id):
+        # Note stays open and becomes editable; no action needed here
+        pass
+
     def show_archive(self):
         from .archive_dialog import ArchiveDialog
-        self._archive_dialog = ArchiveDialog(self.db)
-        self._archive_dialog.note_restored.connect(self._on_note_restored)
-        self._archive_dialog.destroyed.connect(lambda: setattr(self, '_archive_dialog', None))
-        self._archive_dialog.show()
+        try:
+            self._archive_dialog = ArchiveDialog(self.db)
+            if self._archive_dialog is None:
+                logger.error("ArchiveDialog() returned None")
+                return
+            self._archive_dialog.note_restored.connect(self._on_note_restored)
+            self._archive_dialog.note_opened.connect(self._on_archive_note_opened)
+            self._archive_dialog.destroyed.connect(lambda: setattr(self, '_archive_dialog', None))
+            self._archive_dialog.show()
+        except Exception as e:
+            logger.exception(f"Error showing archive: {e}")
 
     def _on_note_restored(self, note_id):
         note_data = self.db.get_note(note_id)
         if note_data:
             self.db.update_note_visibility(note_id, True)
+            self.open_note(note_data)
+
+    def _on_archive_note_opened(self, note_id):
+        """Open archived note for viewing without unarchiving."""
+        note_data = self.db.get_note(note_id)
+        if note_data:
             self.open_note(note_data)
 
     def quit_app(self):

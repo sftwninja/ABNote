@@ -1,12 +1,16 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit,
     QLineEdit, QPushButton, QSizeGrip, QMenu, QFileDialog, QLabel, QApplication, QFrame,
-    QDialog, QScrollArea, QFontComboBox, QSpinBox, QDialogButtonBox, QFormLayout, QMessageBox
+    QDialog, QScrollArea, QFontComboBox, QSpinBox, QDialogButtonBox, QFormLayout, QMessageBox,
+    QCheckBox
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QRect, QSettings
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextImageFormat, QPixmap, QBrush, QTextCursor, QPainter, QIcon
 from PIL import Image
 import os
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 # TODO: Let user customize these somehow
 COLORS = {
@@ -21,7 +25,7 @@ COLORS = {
 
 def get_settings():
     """Get global QSettings instance."""
-    return QSettings("NotesApp", "Notes")
+    return QSettings("ABNote", "ABNote")
 
 
 def get_default_font():
@@ -34,6 +38,19 @@ def get_default_font_size():
     """Get default font size from settings."""
     settings = get_settings()
     return int(settings.value("default_font_size", 10))
+
+
+def get_paste_as_plain_text():
+    """Get whether to always paste as plain text."""
+    settings = get_settings()
+    settings.sync()  # Ensure we read fresh values
+    value = settings.value("paste_as_plain_text", False)
+    # Handle various ways QSettings might store booleans
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.lower() in ('true', '1', 'yes')
+    return bool(value)
 
 
 class SettingsDialog(QDialog):
@@ -64,8 +81,13 @@ class SettingsDialog(QDialog):
 
         layout.addLayout(form)
 
+        # Paste as plain text option
+        self.paste_plain_check = QCheckBox("Always paste as plain text")
+        self.paste_plain_check.setChecked(get_paste_as_plain_text())
+        layout.addWidget(self.paste_plain_check)
+
         # Note about existing notes
-        note_label = QLabel("Note: Changes only affect new text, not existing notes.")
+        note_label = QLabel("Note: Font changes only affect new text, not existing notes.")
         note_label.setStyleSheet("color: gray; font-style: italic;")
         note_label.setWordWrap(True)
         layout.addWidget(note_label)
@@ -80,6 +102,8 @@ class SettingsDialog(QDialog):
         settings = get_settings()
         settings.setValue("default_font", self.font_combo.currentFont().family())
         settings.setValue("default_font_size", self.size_spin.value())
+        settings.setValue("paste_as_plain_text", self.paste_plain_check.isChecked())
+        settings.sync()  # Ensure settings are written immediately
         self.accept()
 
 
@@ -261,18 +285,256 @@ class MultiMediaTextEdit(QTextEdit):
     """Text area with various multimedia features"""
 
     image_double_clicked = Signal(str)
+    file_link_clicked = Signal(str)  # Emits file path when a file link is double-clicked
+    files_dropped = Signal(list)  # Emits list of file paths when files are dropped
+
+    def _validate_and_strip_missing_files(self, html):
+        """Check for missing file references in HTML and strip them, returning cleaned HTML and missing count."""
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(html, 'lxml')
+        missing_count = 0
+
+        # Check img tags
+        for img in soup.find_all('img'):
+            src = img.get('src', '')
+            if src and not src.startswith(('http://', 'https://', 'data:')):
+                # Check if this is a PDF thumbnail
+                if '/thumbnails/' in src and src.endswith('_thumb.png'):
+                    # Derive PDF path from thumbnail path
+                    pdf_path = src.replace('/thumbnails/', '/attachments/').replace('_thumb.png', '.pdf')
+                    if not os.path.exists(pdf_path):
+                        img.decompose()
+                        missing_count += 1
+                elif not os.path.exists(src):
+                    # Regular image - check if it exists
+                    img.decompose()
+                    missing_count += 1
+
+        # Check file:// links
+        for a in soup.find_all('a'):
+            href = a.get('href', '')
+            if href.startswith('file://'):
+                file_path = href[7:]  # Remove 'file://' prefix
+                if not os.path.exists(file_path):
+                    a.decompose()
+                    missing_count += 1
+
+        return str(soup), missing_count
+
+    def keyPressEvent(self, event):
+        # Use line breaks instead of paragraph breaks for more predictable behavior
+        if event.key() == Qt.Key_Return and event.modifiers() == Qt.NoModifier:
+            self.textCursor().insertText("\n")
+            return
+        # Ctrl+Shift+V for paste without text formatting
+        if event.key() == Qt.Key_V and event.modifiers() == (Qt.ControlModifier | Qt.ShiftModifier):
+            self.paste_without_text_formatting()
+            return
+        super().keyPressEvent(event)
+
+    def _strip_text_formatting(self, html):
+        """Strip text formatting from HTML but preserve images, applying default font."""
+        from bs4 import BeautifulSoup, NavigableString, Comment
+        import re
+
+        # Remove clipboard markers
+        html = re.sub(r'<!--\s*StartFragment\s*-->', '', html)
+        html = re.sub(r'<!--\s*EndFragment\s*-->', '', html)
+
+        soup = BeautifulSoup(html, 'lxml')
+
+        # Remove HTML comments
+        for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
+            comment.extract()
+
+        # Get default formatting
+        default_font = get_default_font()
+        default_size = get_default_font_size()
+        default_style = f"font-family: '{default_font}'; font-size: {default_size}pt; color: #333333;"
+
+        # Remove style and script tags entirely
+        for tag in soup(['style', 'script']):
+            tag.decompose()
+
+        # Strip attributes from tags, but preserve img src and width
+        for tag in soup.find_all(True):
+            if tag.name == 'img':
+                # Keep src and width for images
+                src = tag.get('src')
+                width = tag.get('width')
+                new_attrs = {}
+                if src:
+                    new_attrs['src'] = src
+                if width:
+                    new_attrs['width'] = width
+                else:
+                    # Set a reasonable max width if not specified
+                    new_attrs['width'] = '250'
+                tag.attrs = new_attrs
+            else:
+                tag.attrs = {}
+
+        # Unwrap all formatting tags but keep content
+        for tag_name in ['font', 'span', 'b', 'strong', 'i', 'em', 'u', 's', 'strike']:
+            for tag in soup.find_all(tag_name):
+                tag.unwrap()
+
+        # Convert paragraphs and divs to line breaks
+        for tag_name in ['p', 'div', 'br']:
+            for tag in soup.find_all(tag_name):
+                if tag_name != 'br':
+                    tag.insert_after(soup.new_string('\n'))
+                tag.unwrap()
+
+        # Get body content
+        body = soup.find('body')
+        if body:
+            content = body
+        else:
+            content = soup
+
+        # Build clean HTML with default styling applied to text
+        result_parts = []
+        for element in content.children:
+            if isinstance(element, NavigableString):
+                text = str(element)
+                # Skip fragment markers that might have slipped through
+                if 'StartFragment' in text or 'EndFragment' in text:
+                    continue
+                if text.strip():
+                    result_parts.append(f'<span style="{default_style}">{text}</span>')
+                else:
+                    result_parts.append(text)
+            elif element.name == 'img':
+                result_parts.append(str(element))
+            else:
+                # For any other tags, get text and wrap with style
+                text = element.get_text()
+                # Skip fragment markers
+                if 'StartFragment' in text or 'EndFragment' in text:
+                    continue
+                if text.strip():
+                    result_parts.append(f'<span style="{default_style}">{text}</span>')
+
+        result = ''.join(result_parts)
+        # Clean up excessive whitespace/newlines
+        result = re.sub(r'\n\s*\n', '\n', result)
+        result = re.sub(r'\n', '<br>', result)
+        return result.strip()
+
+    def paste_without_text_formatting(self):
+        """Paste clipboard contents with text formatting stripped but images/etc preserved."""
+        clipboard = QApplication.clipboard()
+        mime_data = clipboard.mimeData()
+
+        if mime_data.hasHtml():
+            clean_html = self._strip_text_formatting(mime_data.html())
+            clean_html, missing = self._validate_and_strip_missing_files(clean_html)
+            self.textCursor().insertHtml(clean_html)
+            if missing > 0:
+                self._show_cleaned_up_message(missing)
+        elif mime_data.hasText():
+            # Plain text - just insert with default format
+            fmt = QTextCharFormat()
+            fmt.setFont(QFont(get_default_font(), get_default_font_size()))
+            fmt.setForeground(QColor("#333333"))
+            self.textCursor().insertText(mime_data.text(), fmt)
+
+    def _strip_background_colors(self, html):
+        """Strip background colors from HTML while preserving other formatting."""
+        from bs4 import BeautifulSoup
+        import re
+
+        soup = BeautifulSoup(html, 'lxml')
+
+        # Remove background-color from inline styles
+        for tag in soup.find_all(True):
+            if tag.has_attr('style'):
+                style = tag['style']
+                # Remove background-color and background properties
+                style = re.sub(r'background-color\s*:\s*[^;]+;?\s*', '', style)
+                style = re.sub(r'background\s*:\s*[^;]+;?\s*', '', style)
+                if style.strip():
+                    tag['style'] = style
+                else:
+                    del tag['style']
+            # Remove bgcolor attribute (older HTML)
+            if tag.has_attr('bgcolor'):
+                del tag['bgcolor']
+
+        return str(soup)
+
+    def _show_cleaned_up_message(self, count):
+        """Show message about cleaned up attachments."""
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Attachments Unavailable")
+        if count == 1:
+            msg.setText("1 attachment was cleaned up and couldn't be pasted.")
+        else:
+            msg.setText(f"{count} attachments were cleaned up and couldn't be pasted.")
+        msg.setIcon(QMessageBox.Information)
+        msg.exec()
+
+    def insertFromMimeData(self, source):
+        """Override paste to optionally strip text formatting based on settings."""
+        if get_paste_as_plain_text():
+            if source.hasHtml():
+                clean_html = self._strip_text_formatting(source.html())
+                clean_html, missing = self._validate_and_strip_missing_files(clean_html)
+                self.textCursor().insertHtml(clean_html)
+                if missing > 0:
+                    self._show_cleaned_up_message(missing)
+            else:
+                # Plain text - just insert with default format
+                fmt = QTextCharFormat()
+                fmt.setFont(QFont(get_default_font(), get_default_font_size()))
+                fmt.setForeground(QColor("#333333"))
+                self.textCursor().insertText(source.text(), fmt)
+        else:
+            # Normal paste but strip background colors
+            if source.hasHtml():
+                clean_html = self._strip_background_colors(source.html())
+                clean_html, missing = self._validate_and_strip_missing_files(clean_html)
+                self.textCursor().insertHtml(clean_html)
+                if missing > 0:
+                    self._show_cleaned_up_message(missing)
+            else:
+                super().insertFromMimeData(source)
 
     def mouseDoubleClickEvent(self, event):
         cursor = self.cursorForPosition(event.position().toPoint())
-        char_format = cursor.charFormat()
 
+        # Check character at cursor position (charFormat gives format of char before cursor)
+        char_format = cursor.charFormat()
         if char_format.isImageFormat():
             image_format = char_format.toImageFormat()
             image_path = image_format.name()
-            if image_path and os.path.exists(image_path):
+            if image_path:
                 self.image_double_clicked.emit(image_path)
                 event.accept()
                 return
+
+        # Also check character after cursor (for clicks near left edge of image)
+        test_cursor = QTextCursor(cursor)
+        test_cursor.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, 1)
+        if test_cursor.hasSelection():
+            char_format = test_cursor.charFormat()
+            if char_format.isImageFormat():
+                image_format = char_format.toImageFormat()
+                image_path = image_format.name()
+                if image_path:
+                    self.image_double_clicked.emit(image_path)
+                    event.accept()
+                    return
+
+        # Check for file links
+        anchor = self.anchorAt(event.position().toPoint())
+        if anchor and anchor.startswith('file://'):
+            file_path = anchor[7:]  # Remove 'file://' prefix
+            self.file_link_clicked.emit(file_path)
+            event.accept()
+            return
 
         super().mouseDoubleClickEvent(event)
 
@@ -299,11 +561,44 @@ class MultiMediaTextEdit(QTextEdit):
 
         super().wheelEvent(event)
 
+    def dragEnterEvent(self, event):
+        """Accept drag events with file URLs."""
+        if event.mimeData().hasUrls():
+            # Check if any of the URLs are local files
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        """Accept drag move events with file URLs."""
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        """Handle file drops by emitting signal with file paths."""
+        if event.mimeData().hasUrls():
+            file_paths = []
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    file_paths.append(url.toLocalFile())
+            if file_paths:
+                self.files_dropped.emit(file_paths)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
+
 
 class StickyNote(QWidget):
     closed = Signal(int)
     deleted = Signal(int)
     archived = Signal(int)
+    unarchived = Signal(int)
 
     def __init__(self, db, ocr_worker, note_id=None, note_data=None, cascade_offset=0):
         super().__init__()
@@ -314,6 +609,7 @@ class StickyNote(QWidget):
         self._cascade_offset = cascade_offset
 
         self.is_pinned = True  # Default to pinned
+        self.is_archived = False  # Default to not archived
         self.setAttribute(Qt.WA_TranslucentBackground, False)
 
         if note_data:
@@ -327,11 +623,16 @@ class StickyNote(QWidget):
         self.init_ui()
         self.apply_color()
 
+        # Make archived notes read-only and hide color button
+        if self.is_archived:
+            self.text_edit.setReadOnly(True)
+            self.color_btn.hide()
+
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self.save_note)
 
-        # Periodic geometry save (works around startSystemMove not triggering moveEvent)
+        # Periodic geometry save (works around startSystemMove not triggering moveEvent, thanks Wayland)
         self._last_geometry = None
         self._geometry_check_timer = QTimer()
         self._geometry_check_timer.timeout.connect(self._check_geometry_changed)
@@ -341,6 +642,7 @@ class StickyNote(QWidget):
         self.note_id = data['id']
         self.color = data.get('color', COLORS['Yellow'])
         self.is_pinned = bool(data.get('is_pinned', 1))
+        self.is_archived = bool(data.get('is_archived', 0))
 
         pos_x = data.get('pos_x', 100)
         pos_y = data.get('pos_y', 100)
@@ -393,6 +695,13 @@ class StickyNote(QWidget):
         self.pin_indicator.setObjectName("pinIndicator")
         title_layout.addWidget(self.pin_indicator)
 
+        # Archive indicator (visible when archived)
+        self.archive_indicator = QLabel("A")
+        self.archive_indicator.setFixedSize(20, 20)
+        self.archive_indicator.setAlignment(Qt.AlignCenter)
+        self.archive_indicator.setObjectName("archiveIndicator")
+        title_layout.addWidget(self.archive_indicator)
+
         # Color button
         self.color_btn = QPushButton()
         self.color_btn.setFixedSize(20, 20)
@@ -436,6 +745,8 @@ class StickyNote(QWidget):
         self._apply_default_font()
         self.text_edit.textChanged.connect(self.schedule_save)
         self.text_edit.image_double_clicked.connect(self.show_image_preview)
+        self.text_edit.file_link_clicked.connect(self.open_file_location)
+        self.text_edit.files_dropped.connect(self.handle_dropped_files)
         layout.addWidget(self.text_edit)
 
         # Bottom bar with resize grip
@@ -510,8 +821,24 @@ class StickyNote(QWidget):
                 }
             """
 
+        # Show/hide archive indicator based on archived state
+        if self.is_archived:
+            self.archive_indicator.show()
+            archive_style = """
+                #archiveIndicator {
+                    background-color: rgba(0,0,0,0.25);
+                    color: rgba(255,255,255,0.8);
+                    font-weight: bold;
+                    font-size: 10pt;
+                    border-radius: 3px;
+                }
+            """
+        else:
+            self.archive_indicator.hide()
+            archive_style = ""
+
         # Set title bar background and button styles directly
-        self.title_bar.setStyleSheet(title_bar_style + pin_style + """
+        self.title_bar.setStyleSheet(title_bar_style + pin_style + archive_style + """
             #colorBtn, #menuBtn, #closeBtn {
                 background: transparent;
                 border: none;
@@ -578,6 +905,8 @@ class StickyNote(QWidget):
             super().keyPressEvent(event)
 
     def start_title_edit(self):
+        if self.is_archived:
+            return  # Don't allow title editing on archived notes
         self.title_edit.setText(self.title_label.text())
         self.title_label.hide()
         self.title_edit.show()
@@ -603,6 +932,7 @@ class StickyNote(QWidget):
         self.is_pinned = not self.is_pinned
 
         # Use Xlib to toggle _NET_WM_STATE_ABOVE without window recreation
+        # If we support Wayland in the future, then... uhhhhh [WIP]
         try:
             from Xlib import display, X
             from Xlib.protocol import event
@@ -661,53 +991,122 @@ class StickyNote(QWidget):
                 self.db.update_note_color(self.note_id, self.color)
 
     def show_image_preview(self, image_path):
-        """Open image preview dialog."""
+        """Open image preview dialog, or open PDF in default viewer if it's a PDF thumbnail."""
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        # Check if this is a PDF thumbnail
+        pdf_path = self.db.get_pdf_for_thumbnail(image_path)
+        if pdf_path:
+            if not os.path.exists(pdf_path):
+                QMessageBox.warning(
+                    self, "File Not Found",
+                    f"The PDF file no longer exists:\n{os.path.basename(pdf_path)}"
+                )
+                return
+            # Open PDF in default viewer
+            QDesktopServices.openUrl(QUrl.fromLocalFile(pdf_path))
+            return
+
+        # Regular image -> check if it exists
+        if not os.path.exists(image_path):
+            QMessageBox.warning(
+                self, "File Not Found",
+                f"The image file no longer exists:\n{os.path.basename(image_path)}"
+            )
+            return
+
+        # Regular image preview
         self._image_preview = ImagePreviewDialog(image_path, self)
         self._image_preview.destroyed.connect(lambda: setattr(self, '_image_preview', None))
         self._image_preview.show()
 
+    def open_file_location(self, file_path):
+        """Open the containing folder with the file selected."""
+        import subprocess
+
+        if not os.path.exists(file_path):
+            QMessageBox.warning(
+                self, "File Not Found",
+                f"The attachment file no longer exists:\n{os.path.basename(file_path)}"
+            )
+            return
+
+        # Try using D-Bus FileManager1 interface to select the file
+        try:
+            subprocess.run([
+                'dbus-send', '--session', '--print-reply',
+                '--dest=org.freedesktop.FileManager1',
+                '/org/freedesktop/FileManager1',
+                'org.freedesktop.FileManager1.ShowItems',
+                f'array:string:file://{file_path}',
+                'string:'
+            ], check=True, capture_output=True)
+            return
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+
+        # Fallback: just open the containing directory
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        parent_dir = os.path.dirname(file_path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(parent_dir))
+
     def show_note_menu(self):
         menu = QMenu(self)
 
-        bold_action = menu.addAction("Bold (Ctrl+B)")
-        bold_action.triggered.connect(self.toggle_bold)
+        if self.is_archived:
+            # Archived notes have limited menu options
+            unarchive_action = menu.addAction("Unarchive Note")
+            unarchive_action.triggered.connect(self.unarchive_note)
 
-        italic_action = menu.addAction("Italic (Ctrl+I)")
-        italic_action.triggered.connect(self.toggle_italic)
+            delete_action = menu.addAction("Delete Note")
+            delete_action.triggered.connect(self.delete_note)
+        else:
+            # Full menu for non-archived notes
+            bold_action = menu.addAction("Bold (Ctrl+B)")
+            bold_action.triggered.connect(self.toggle_bold)
 
-        underline_action = menu.addAction("Underline (Ctrl+U)")
-        underline_action.triggered.connect(self.toggle_underline)
+            italic_action = menu.addAction("Italic (Ctrl+I)")
+            italic_action.triggered.connect(self.toggle_italic)
 
-        clear_format_action = menu.addAction("Clear Formatting")
-        clear_format_action.triggered.connect(self.clear_formatting)
+            underline_action = menu.addAction("Underline (Ctrl+U)")
+            underline_action.triggered.connect(self.toggle_underline)
 
-        menu.addSeparator()
+            clear_format_action = menu.addAction("Clear Formatting")
+            clear_format_action.triggered.connect(self.clear_formatting)
 
-        image_action = menu.addAction("Insert Image...")
-        image_action.triggered.connect(self.insert_image)
+            if not get_paste_as_plain_text():
+                paste_plain_action = menu.addAction("Paste without Formatting (Ctrl+Shift+V)")
+                paste_plain_action.triggered.connect(self.text_edit.paste_without_text_formatting)
 
-        attach_action = menu.addAction("Attach File...")
-        attach_action.triggered.connect(self.attach_file)
+            menu.addSeparator()
 
-        menu.addSeparator()
+            image_action = menu.addAction("Insert Image...")
+            image_action.triggered.connect(self.insert_image)
 
-        pin_action = menu.addAction("Pin to Top (Ctrl+P)")
-        pin_action.setCheckable(True)
-        pin_action.setChecked(self.is_pinned)
-        pin_action.triggered.connect(self.toggle_pinned)
+            attach_action = menu.addAction("Attach File...")
+            attach_action.triggered.connect(self.attach_file)
 
-        menu.addSeparator()
+            menu.addSeparator()
 
-        archive_action = menu.addAction("Archive Note")
-        archive_action.triggered.connect(self.archive_note)
+            pin_action = menu.addAction("Pin to Top (Ctrl+P)")
+            pin_action.setCheckable(True)
+            pin_action.setChecked(self.is_pinned)
+            pin_action.triggered.connect(self.toggle_pinned)
 
-        delete_action = menu.addAction("Delete Note")
-        delete_action.triggered.connect(self.delete_note)
+            menu.addSeparator()
 
-        menu.addSeparator()
+            archive_action = menu.addAction("Archive Note")
+            archive_action.triggered.connect(self.archive_note)
 
-        settings_action = menu.addAction("Settings...")
-        settings_action.triggered.connect(self.show_settings)
+            delete_action = menu.addAction("Delete Note")
+            delete_action.triggered.connect(self.delete_note)
+
+            menu.addSeparator()
+
+            settings_action = menu.addAction("Settings...")
+            settings_action.triggered.connect(self.show_settings)
 
         # Show menu at cursor position
         from PySide6.QtGui import QCursor
@@ -792,7 +1191,7 @@ class StickyNote(QWidget):
     def insert_image(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Insert Image", "",
-            "Images (*.png *.jpg *.jpeg *.gif *.bmp)"
+            "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp)"
         )
         if file_path:
             self.ensure_note_exists()
@@ -813,29 +1212,113 @@ class StickyNote(QWidget):
             img_format.setWidth(img_width)
             cursor.insertImage(img_format)
 
-    def attach_file(self):
-        file_path, _ = QFileDialog.getOpenFileName(self, "Attach File", "", "All Files (*)")
-        if file_path:
-            self.ensure_note_exists()
+    def embed_pdf(self, file_path):
+        """Embed a PDF with a thumbnail preview."""
+        self.ensure_note_exists()
 
-            ext = os.path.splitext(file_path)[1].lower()
-            if ext == '.pdf':
-                file_type = 'pdf'
-            elif ext in ['.png', '.jpg', '.jpeg', '.gif', '.bmp']:
-                file_type = 'image'
-            else:
-                file_type = 'document'
+        attachment_id = self.db.save_attachment(self.note_id, file_path, 'pdf')
+        self.ocr_worker.queue_attachment(attachment_id)
 
-            attachment_id = self.db.save_attachment(self.note_id, file_path, file_type)
+        attachment = self.db.get_attachment(attachment_id)
 
-            if file_type in ['pdf', 'image']:
-                self.ocr_worker.queue_attachment(attachment_id)
+        # Generate thumbnail
+        thumbnail_path = self.db.generate_pdf_thumbnail(attachment['file_path'])
 
-            attachment = self.db.get_attachment(attachment_id)
-            cursor = self.text_edit.textCursor()
+        cursor = self.text_edit.textCursor()
+        if thumbnail_path:
+            # Embed thumbnail image
+            img_format = QTextImageFormat()
+            img_format.setName(thumbnail_path)
+            cursor.insertImage(img_format)
+        else:
+            # Fallback to link if thumbnail generation fails
             cursor.insertHtml(
                 f'<br><a href="file://{attachment["file_path"]}">[{attachment["file_name"]}]</a><br>'
             )
+
+    def attach_file(self):
+        file_path, _ = QFileDialog.getOpenFileName(self, "Attach File", "", "All Files (*)")
+        if file_path:
+            ext = os.path.splitext(file_path)[1].lower()
+
+            if ext == '.pdf':
+                self.embed_pdf(file_path)
+            elif ext in ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp']:
+                self.ensure_note_exists()
+                # Same as insert_image logic
+                max_width = 250
+                try:
+                    with Image.open(file_path) as image:
+                        img_width = image.width
+                        if image.width > max_width:
+                            img_width = max_width
+                except Exception:
+                    img_width = max_width
+
+                attachment_id = self.db.save_attachment(self.note_id, file_path, 'image')
+                self.ocr_worker.queue_attachment(attachment_id)
+
+                attachment = self.db.get_attachment(attachment_id)
+                cursor = self.text_edit.textCursor()
+                img_format = QTextImageFormat()
+                img_format.setName(attachment['file_path'])
+                img_format.setWidth(img_width)
+                cursor.insertImage(img_format)
+            else:
+                self.ensure_note_exists()
+                attachment_id = self.db.save_attachment(self.note_id, file_path, 'document')
+                attachment = self.db.get_attachment(attachment_id)
+                cursor = self.text_edit.textCursor()
+                cursor.insertHtml(
+                    f'<br><a href="file://{attachment["file_path"]}">[{attachment["file_name"]}]</a><br>'
+                )
+
+    def handle_dropped_files(self, file_paths):
+        """Handle files dropped onto the text area."""
+        if self.is_archived:
+            return
+
+        for file_path in file_paths:
+            if not os.path.exists(file_path):
+                continue
+
+            ext = os.path.splitext(file_path)[1].lower()
+
+            # Embed images directly
+            if ext in ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp']:
+                self.ensure_note_exists()
+
+                # Calculate scaled width
+                max_width = 250
+                try:
+                    with Image.open(file_path) as image:
+                        img_width = image.width
+                        if image.width > max_width:
+                            img_width = max_width
+                except Exception:
+                    img_width = max_width
+
+                attachment_id = self.db.save_attachment(self.note_id, file_path, 'image')
+                self.ocr_worker.queue_attachment(attachment_id)
+
+                attachment = self.db.get_attachment(attachment_id)
+                cursor = self.text_edit.textCursor()
+                img_format = QTextImageFormat()
+                img_format.setName(attachment['file_path'])
+                img_format.setWidth(img_width)
+                cursor.insertImage(img_format)
+            elif ext == '.pdf':
+                # Embed PDF with thumbnail
+                self.embed_pdf(file_path)
+            else:
+                # Attach other files as links
+                self.ensure_note_exists()
+                attachment_id = self.db.save_attachment(self.note_id, file_path, 'document')
+                attachment = self.db.get_attachment(attachment_id)
+                cursor = self.text_edit.textCursor()
+                cursor.insertHtml(
+                    f'<br><a href="file://{attachment["file_path"]}">[{attachment["file_name"]}]</a><br>'
+                )
 
     def ensure_note_exists(self):
         if not self.note_id:
@@ -858,6 +1341,8 @@ class StickyNote(QWidget):
 
         if self.note_id:
             self.db.update_note(self.note_id, title, content)
+            # Update attachment references (for cleanup of removed attachments)
+            self.db.update_note_attachment_refs(self.note_id, content)
         else:
             self.note_id = self.db.create_note(
                 title=title,
@@ -891,9 +1376,12 @@ class StickyNote(QWidget):
         return False
 
     def hide_note(self):
-        # If note hasn't been utilized, delete it instead of hiding
+        # If note hasn't been utilized, silently delete it without prompting
         if not self.is_utilized():
-            self.delete_note()
+            if self.note_id:
+                self.db.delete_note(self.note_id)
+                self.deleted.emit(self.note_id)
+            self.close()
             return
 
         self.save_geometry()
@@ -907,6 +1395,15 @@ class StickyNote(QWidget):
             self.db.archive_note(self.note_id)
             self.archived.emit(self.note_id)
         self.close()
+
+    def unarchive_note(self):
+        if self.note_id:
+            self.db.unarchive_note(self.note_id)
+            self.is_archived = False
+            self.text_edit.setReadOnly(False)
+            self.color_btn.show()
+            self.apply_color()  # Update archive indicator
+            self.unarchived.emit(self.note_id)
 
     def delete_note(self):
         if self.note_id:

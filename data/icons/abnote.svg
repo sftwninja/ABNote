@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <!-- Yellow sticky note background -->
+  <rect x="16" y="16" width="224" height="224" rx="12" ry="12"
+        fill="#FFFFA5" stroke="#C0C000" stroke-width="4"/>
+
+  <!-- Folded corner effect -->
+  <path d="M200 16 L240 56 L200 56 Z" fill="#E0E080" stroke="#C0C000" stroke-width="2"/>
+  <path d="M200 16 L200 56 L240 56" fill="none" stroke="#C0C000" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Text lines -->
+  <line x1="48" y1="80" x2="180" y2="80" stroke="#888888" stroke-width="6" stroke-linecap="round"/>
+  <line x1="48" y1="120" x2="200" y2="120" stroke="#888888" stroke-width="6" stroke-linecap="round"/>
+  <line x1="48" y1="160" x2="160" y2="160" stroke="#888888" stroke-width="6" stroke-linecap="round"/>
+  <line x1="48" y1="200" x2="120" y2="200" stroke="#888888" stroke-width="6" stroke-linecap="round"/>
+</svg>

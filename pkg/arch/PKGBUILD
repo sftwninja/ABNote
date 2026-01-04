@@ -1,0 +1,49 @@
+# Maintainer: sftwninja
+pkgname=abnote
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Sticky notes application for Linux with OCR-powered search"
+arch=('any')
+url="https://github.com/sftwninja/ABNote"
+license=('GPL-3.0-or-later')
+depends=(
+    'python'
+    'python-pyside6'
+    'python-pillow'
+    'python-pytesseract'
+    'python-pdfplumber'
+    'python-pymupdf'
+    'python-beautifulsoup4'
+    'python-lxml'
+    'python-xlib'
+    'tesseract'
+    'tesseract-data-eng'
+    'qt6-base'
+)
+makedepends=(
+    'python-build'
+    'python-installer'
+    'python-wheel'
+    'python-setuptools'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "ABNote-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "ABNote-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+
+    # Install desktop file
+    install -Dm644 data/abnote.desktop "$pkgdir/usr/share/applications/abnote.desktop"
+
+    # Install icon
+    install -Dm644 data/icons/abnote.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/abnote.svg"
+
+    # Install license
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,6 +1,9 @@
 from PySide6.QtCore import QThread, Signal, QMutex, QWaitCondition
 from .text_extractor import TextExtractor
+from logging_config import get_logger
 import time
+
+logger = get_logger(__name__)
 
 
 class OCRWorker(QThread):
@@ -71,6 +74,7 @@ class OCRWorker(QThread):
                 )
 
         except Exception as e:
+            logger.exception(f"Error processing attachment {attachment_id}: {e}")
             self.ocr_progress.emit(f"Error processing attachment: {e}")
 
     def stop(self):

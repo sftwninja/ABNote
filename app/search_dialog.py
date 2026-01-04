@@ -19,7 +19,7 @@ class SearchDialog(QDialog):
         self.init_ui()
 
     def init_ui(self):
-        self.setWindowTitle("Search Notes")
+        self.setWindowTitle("Search ABNote")
         self.setMinimumSize(600, 400)
 
         layout = QVBoxLayout(self)
@@ -28,17 +28,26 @@ class SearchDialog(QDialog):
         search_layout.addWidget(QLabel("Search:"))
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText(
-            "Enter search terms (searches titles, content, and attachments)"
-        )
+        self.search_input.setPlaceholderText("Enter search terms")
         self.search_input.textChanged.connect(self.perform_search)
         search_layout.addWidget(self.search_input)
 
+        layout.addLayout(search_layout)
+
+        # Options row
+        options_layout = QHBoxLayout()
+
+        self.include_attachments = QCheckBox("Search attachments")
+        self.include_attachments.setChecked(True)
+        self.include_attachments.stateChanged.connect(lambda: self.perform_search(self.search_input.text()))
+        options_layout.addWidget(self.include_attachments)
+
         self.include_archived = QCheckBox("Include archived")
         self.include_archived.stateChanged.connect(lambda: self.perform_search(self.search_input.text()))
-        search_layout.addWidget(self.include_archived)
+        options_layout.addWidget(self.include_archived)
 
-        layout.addLayout(search_layout)
+        options_layout.addStretch()
+        layout.addLayout(options_layout)
 
         self.results_list = QListWidget()
         self.results_list.itemDoubleClicked.connect(self.on_result_selected)
@@ -63,6 +72,20 @@ class SearchDialog(QDialog):
 
         self.search_input.setFocus()
 
+    def _format_snippet(self, snippet):
+        """Clean up snippet and format match markers."""
+        if not snippet:
+            return None
+        # Clean HTML if present
+        soup = BeautifulSoup(snippet, 'lxml')
+        for element in soup(['style', 'script']):
+            element.decompose()
+        text = soup.get_text(separator=' ')
+        text = re.sub(r'\s+', ' ', text).strip()
+        # Convert << >> markers to visual highlighting
+        text = text.replace('<<', '[').replace('>>', ']')
+        return text if text else None
+
     def perform_search(self, query):
         self.results_list.clear()
 
@@ -71,7 +94,12 @@ class SearchDialog(QDialog):
             return
 
         include_archived = self.include_archived.isChecked()
-        results = self.db.full_text_search(query, include_archived=include_archived)
+        include_attachments = self.include_attachments.isChecked()
+        results = self.db.full_text_search(
+            query,
+            include_archived=include_archived,
+            include_attachments=include_attachments
+        )
 
         if not results:
             self.info_label.setText("No results found")
@@ -87,15 +115,34 @@ class SearchDialog(QDialog):
             if result.get('is_archived'):
                 title = f"[Archived] {title}"
 
-            if result.get('content_snippet'):
-                snippet = result['content_snippet']
-                # Use BeautifulSoup to extract clean text
-                soup = BeautifulSoup(snippet, 'lxml')
-                for element in soup(['style', 'script']):
-                    element.decompose()
-                snippet = soup.get_text(separator=' ')
-                snippet = re.sub(r'\s+', ' ', snippet).strip()
-                text = f"{title}\n{snippet}"
+            # Build match description showing where matches were found
+            match_parts = []
+
+            # Check title match
+            title_snippet = self._format_snippet(result.get('title_snippet'))
+            if title_snippet and '<<' in result.get('title_snippet', ''):
+                match_parts.append(f"Title: ...{title_snippet}...")
+
+            # Check content match
+            content_snippet = self._format_snippet(result.get('content_snippet'))
+            if content_snippet and '<<' in result.get('content_snippet', ''):
+                match_parts.append(f"Content: ...{content_snippet}...")
+
+            # Check attachment match
+            attachment_snippet = result.get('attachment_snippet')
+            if attachment_snippet and '<<' in attachment_snippet:
+                matching_attachments = result.get('matching_attachments', [])
+                if matching_attachments:
+                    for att in matching_attachments:
+                        filename = att['file_name']
+                        snippet = att['snippet'].replace('<<', '[').replace('>>', ']')
+                        match_parts.append(f"[{filename}]: {snippet}")
+                else:
+                    match_parts.append("Matches in [Attachment]")
+
+            # Combine title and match info
+            if match_parts:
+                text = f"{title}\n" + "\n".join(match_parts)
             else:
                 text = title
 

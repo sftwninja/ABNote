@@ -11,13 +11,16 @@ if os.environ.get('XDG_SESSION_TYPE') == 'wayland':
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import Qt
+from logging_config import setup_logging, get_logger
 from app.tray_app import TrayApp
+
+logger = get_logger(__name__)
 
 
 def get_lock_file():
     """Get path to lock file in runtime directory."""
     runtime_dir = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
-    return Path(runtime_dir) / 'notes-app.lock'
+    return Path(runtime_dir) / 'abnote.lock'
 
 
 def acquire_lock():
@@ -34,12 +37,18 @@ def acquire_lock():
 
 
 def main():
+    # Initialize logging first
+    log_file = setup_logging()
+
+    logger.info("Starting ABNote application")
+
     # Check for existing instance
     lock_fd = acquire_lock()
     if lock_fd is None:
         # Another instance is running
+        logger.warning("Another instance is already running")
         app = QApplication(sys.argv)
-        QMessageBox.warning(None, "Notes", "Notes is already running.\nCheck your system tray.")
+        QMessageBox.warning(None, "ABNote", "ABNote is already running.\nCheck your system tray.")
         sys.exit(1)
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -47,13 +56,17 @@ def main():
     )
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Notes")
-    app.setOrganizationName("NotesApp")
+    app.setApplicationName("ABNote")
+    app.setOrganizationName("ABNote")
     app.setQuitOnLastWindowClosed(False)  # Keep running in tray
 
+    logger.info("Creating tray application")
     tray_app = TrayApp()
 
+    logger.info("Entering main event loop")
     result = app.exec()
+
+    logger.info(f"Application exiting with code {result}")
 
     # Release lock
     lock_fd.close()
