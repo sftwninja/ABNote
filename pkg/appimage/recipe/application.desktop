@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ABNote
+Comment=Sticky notes with OCR-powered search
+Exec=abnote
+Icon=application
+Categories=Utility;Office;
+Terminal=false
