@@ -424,7 +424,7 @@ class MultiMediaTextEdit(QTextEdit):
         return result.strip()
 
     def paste_without_text_formatting(self):
-        """Paste clipboard contents with text formatting stripped but images preserved."""
+        """Paste clipboard contents with text formatting stripped but images/etc preserved."""
         clipboard = QApplication.clipboard()
         mime_data = clipboard.mimeData()
 
@@ -632,7 +632,7 @@ class StickyNote(QWidget):
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self.save_note)
 
-        # Periodic geometry save (works around startSystemMove not triggering moveEvent)
+        # Periodic geometry save (works around startSystemMove not triggering moveEvent, thanks Wayland)
         self._last_geometry = None
         self._geometry_check_timer = QTimer()
         self._geometry_check_timer.timeout.connect(self._check_geometry_changed)
@@ -932,6 +932,7 @@ class StickyNote(QWidget):
         self.is_pinned = not self.is_pinned
 
         # Use Xlib to toggle _NET_WM_STATE_ABOVE without window recreation
+        # If we support Wayland in the future, then... uhhhhh [WIP]
         try:
             from Xlib import display, X
             from Xlib.protocol import event
@@ -1007,7 +1008,7 @@ class StickyNote(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(pdf_path))
             return
 
-        # Regular image - check if it exists
+        # Regular image -> check if it exists
         if not os.path.exists(image_path):
             QMessageBox.warning(
                 self, "File Not Found",

@@ -67,6 +67,19 @@ The application runs in the system tray. Right-click the tray icon to:
 - View archived notes
 - Quit
 
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+B | Bold |
+| Ctrl+I | Italic |
+| Ctrl+U | Underline |
+| Ctrl+P | Toggle pin (always-on-top) |
+| Ctrl+Shift+V | Paste without formatting |
+| Ctrl+Scroll | Resize selected text |
+
+Double-click the title bar to edit the note title.
+
 ## Data Storage
 
 - **Notes & Attachments**: `~/.local/share/abnote/`
