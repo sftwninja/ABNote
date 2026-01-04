@@ -61,8 +61,8 @@ EXCLUDE_LIBS = [
 ]
 
 a.binaries = [
-    (name, path, typ) for name, path, typ in a.binaries
-    if not any(lib in name for lib in EXCLUDE_LIBS)
+    b for b in a.binaries
+    if not any(lib in b[0] for lib in EXCLUDE_LIBS)
 ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
