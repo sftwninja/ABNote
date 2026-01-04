@@ -49,7 +49,7 @@ for pkg in ['pdfplumber', 'pdfminer']:
         pass
 
 # Exclude system libraries that cause conflicts with external tools
-# These should come from the host system, not the bundle
+# Filter binaries - handle both 2-tuple and 3-tuple formats
 EXCLUDE_LIBS = [
     'libstdc++',
     'libgcc_s',
@@ -60,18 +60,19 @@ EXCLUDE_LIBS = [
     'libtinfo',
 ]
 
-a.binaries = [
-    b for b in a.binaries
-    if not any(lib in b[0] for lib in EXCLUDE_LIBS)
-]
+def should_exclude(entry):
+    name = entry[0] if entry else ''
+    return any(lib in name for lib in EXCLUDE_LIBS)
+
+a.binaries = [b for b in a.binaries if not should_exclude(b)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+# For onefile builds, we need to use a.binaries, a.datas etc directly
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
-    a.zipfiles,
     a.datas,
     [],
     name='abnote',
@@ -81,7 +82,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,  # Windowed mode
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
